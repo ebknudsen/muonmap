@@ -1,5 +1,5 @@
 /*******************************************************************************
-* Instrument: MuSR
+* Instrument: JPARC_D1
 *
 * %I
 * Written by: Erik B Knudsen(erkn@fysik.dtu.dk)>
@@ -7,18 +7,27 @@
 * Origin: DTU Physics
 * Release: McStas 2.4
 * Version: 0.1
-* %INSTRUMENT_SITE: Unknown
+* %INSTRUMENT_SITE: J_PARC
 *
-* <instrument short description>
+* Hybrid model of the D1 instrument at the MUSE muon facility J_PARC
 *
 * %D
-* <instrument description>
+* This is a model of the MuSR beamline D1 at the MUSE facility at J-PARC.
+* Muons are modelled as pseudo-neutrons (i.e. using the regular McStas-neutron description
+* nad then allowed to penetrate into a a material using the special component
+* Muon_polymagnet. Inside this comp the muons undergo precession and decay. The resulting
+* positrons are then modelled using the same neutronic description but of course
+* with completely different parameters. These positrons are now allowed to
+* travel towards detectors and can be monitored.
+* At present the model disregards any interaction between positrons and sample material.
 *
 * Example: <parameters=values>
 *
 * %P
 * <parameter1>: [<unit>] <parameter1 description>
-* ...
+* BY: [T] Vertical component of the magnetic field in the magnetic sample
+* MM: [ ] Which magnetic model is used: 1) single magnetic domain, 2) polymagnet with voxelized description of inner magnetic field
+* magnet_file: [string] Filename of the file containing the magnetic field for MM==2
 *
 * %L
 * <reference/HTML link>
@@ -67,7 +76,7 @@ WHEN (MM==1) AT(0,0,0) RELATIVE origin
 
 COMPONENT mm2 = Muon_polymagnet(
   xwidth=0.01, yheight=0.01, zdepth=0.01,
-  field_data=magnet_file 
+  field_data=magnet_file
 )
 WHEN (MM==2) AT(0,0,0) RELATIVE origin
 
@@ -80,9 +89,9 @@ ROTATED (0, 180, 0) RELATIVE PREVIOUS
 
 
 COMPONENT FW = TOF_monitor(
-    xmin=-0.25, 
-    xmax=0.25, 
-    ymin=-0.45, 
+    xmin=-0.25,
+    xmax=0.25,
+    ymin=-0.45,
     ymax=0.45,
     tmin=0, tmax=10,nt=200,
     filename="FW", restore_neutron=1)
