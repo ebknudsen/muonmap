@@ -50,7 +50,7 @@ class Muon{
       r.SetCoordinates(x,y,z);
       S.SetCoordinates(0,0,0);
     }
-    
+
     void precess(Double_t dt, XYZVector B){
       Double_t omega = 2*TMath::Pi() * gamma*t*B.R();
       AxisAngle rot(Bf.unit(),omega);
@@ -58,23 +58,23 @@ class Muon{
     }
 
     XYZVector decay_to_positron() {
-      /*set up a mersenne twister*/ 
-      TRandom3 *generator = new TRandom3(); 
+      /*set up a mersenne twister*/
+      TRandom3 *generator = new TRandom3();
 
       /*Now add the physical asymmetry*/
       Double_t a=0.3333333333333333333333333333333;
       TF1 *f1 = new TF1("f1","1+0.3333333333333333333333333333*cos(x)",-TMath::Pi(),TMath::Pi());
     }
 };
-  
+
 
 void muon_sim(int ncount=1000000, double Bx, double By, double Bz) {
-  const Double_t gamma_mu=135.5e6; /*Hz/T gyromagnetic ratio of muon*/ 
+  const Double_t gamma_mu=135.5e6; /*Hz/T gyromagnetic ratio of muon*/
   const Double_t tau_mu=2.197034e-6; /*mean lifetime*/
 
   gSystem->Load("libMathCore");
   gSystem->Load("libGenVector");
-  
+
   TTree *back = new TTree("Back","Back muon detector");
   TTree *front = new TTree("Front","Front muon detector");
   TTree *left = new TTree("Right","Right muon detector");
@@ -82,27 +82,27 @@ void muon_sim(int ncount=1000000, double Bx, double By, double Bz) {
 
   TCanvas *c1 = new TCanvas("c1","Detected positrons",200,10,600,400);
 
-  
+
   XYZVector Smu(0.0, 0.0, -1.0);
-  
+
   /*create a tree to hold the data*/
   Double_t B[4],F[4],R[4],L[4], *data;
 
-  back->Branch("b",B,"x/D:y/D:z/D:t/D:p/D"); 
-  front->Branch("f",F,"x/D:y/D:z/D:t/D:p/D"); 
-  left->Branch("l",L,"x/D:y/D:z/D:t/D:p/D"); 
-  right->Branch("r",R,"x/D:y/D:z/D:t/D:p/D"); 
+  back->Branch("b",B,"x/D:y/D:z/D:t/D:p/D");
+  front->Branch("f",F,"x/D:y/D:z/D:t/D:p/D");
+  left->Branch("l",L,"x/D:y/D:z/D:t/D:p/D");
+  right->Branch("r",R,"x/D:y/D:z/D:t/D:p/D");
 
-  /*set up a mersenne twister*/ 
-  TRandom3 *generator = new TRandom3(); 
-  
+  /*set up a mersenne twister*/
+  TRandom3 *generator = new TRandom3();
+
   /*Now add the physical asymmetry*/
   Double_t a=0.3333333333333333333333333333333;
 
   TF1 *f1 = new TF1("f1","1+0.3333333333333333333333333333*cos(x)",-TMath::Pi(),TMath::Pi());
-    
+
   XYZVector Bf(Bx,By,Bz);
-  XYZPoint P(0.0,0.0,0.0); 
+  XYZPoint P(0.0,0.0,0.0);
 
   for ( Int_t n=0; n<ncount; n++ ){
     XYZVector Smup;
@@ -167,7 +167,7 @@ void muon_sim(int ncount=1000000, double Bx, double By, double Bz) {
     //cout << treeptr->GetEntries() << endl;
   }
   cout << "done!\n" <<endl;
-  printf("%d %d %d %d %d\n",bc,lc,fc,rc,bc+fc+lc+rc); 
+  printf("%d %d %d %d %d\n",bc,lc,fc,rc,bc+fc+lc+rc);
   /*plot the detector histograms*/
 
 

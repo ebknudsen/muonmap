@@ -33,5 +33,4 @@ echo "//COMPONENT fw_tpsd0 = PSD_monitor(restore_neutron=1,filename=\"fw_tpsd0\"
  echo "COMPONENT bw_tpsd${i} = COPY(fw_tpsd0)(filename=\"bw_tpsd${i}\")"
  echo "AT (0,0,SDD) RELATIVE bw_elevation${i}"
  echo "GROUP d2"
-done 
-
+done

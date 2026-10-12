@@ -40,11 +40,11 @@
 * %E
 *******************************************************************************/
 
-DEFINE COMPONENT Arm
+DEFINE COMPONENT Muon_polymagnet
 DEFINITION PARAMETERS ()
 SETTING PARAMETERS (xwidth, yheight, zdepth, Bx, By, Bz)
 OUTPUT PARAMETERS ()
-/* Neutron parameters: (x,y,z,vx,vy,vz,t,sx,sy,sz,p) */ 
+/* Neutron parameters: (x,y,z,vx,vy,vz,t,sx,sy,sz,p) */
 
 DECLARE
 %{
@@ -81,7 +81,7 @@ TRACE
         /*find decay time*/
         r=rand01();
         r = -(1.0/muon_lifetime)*log(1-r);
-        
+
         if(scalar_prod(sx,sy,sz,Bx,By,BVz)){
             /*precess spin by t*gamma around the magnetic field vector at P*/
             double B=sqrt(scalar_prod(Bx,By,Bz,Bx,By,Bz));

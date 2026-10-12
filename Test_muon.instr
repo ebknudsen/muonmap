@@ -19,7 +19,7 @@
 * %P
 * <parameter1>: [<unit>] <parameter1 description>
 * ...
-* 
+*
 * %L
 * <reference/HTML link>
 *
@@ -70,12 +70,12 @@ ROTATED (0,180,0) RELATIVE mu_mag
 /*        xwidth=0.5, yheight=0.5,filename="forward", tmin=0.498, tmax=1.802, restore_neutron=1)*/
 
 COMPONENT forward = Monitor_nD(
-        xwidth=0.5, yheight=0.5,filename="forward",restore_neutron=1, bins=500,options="t limits=[1.49499 1.49502]") 
+        xwidth=0.5, yheight=0.5,filename="forward",restore_neutron=1, bins=500,options="t limits=[1.49499 1.49502]")
 AT(0,0,0.5) RELATIVE mu_mag
 GROUP det
 
 COMPONENT backward=COPY(forward)(filename="backward")
-AT(0,0,0.5) RELATIVE backward_a 
+AT(0,0,0.5) RELATIVE backward_a
 GROUP det
 
 FINALLY
