@@ -1,0 +1,122 @@
+/*******************************************************************************
+*
+* McStas, neutron ray-tracing package
+*         Copyright 1997-2002, All rights reserved
+*         Risoe National Laboratory, Roskilde, Denmark
+*         Institut Laue Langevin, Grenoble, France
+*
+* Component: Muon_polymagnet
+*
+* %I
+*
+* Written by: Erik B Knudsen
+* Date: July 2016
+* Version: $Revision$
+* Release: McStas 2.3
+* Origin: DTU Physics
+*
+* A muon implantation sample
+*
+* %D
+* This implements a sample model as would be used for muon implantation experiments.
+* The idea is simple: the muon is implanted using the initial velocity vector and an exp.
+* (Maxwellian) distribution along the velocity vector
+*
+* The "scattering" point, P, is thus chosen - Now a MC decay time is picked, and the muon's spin is allowed
+* precess around the local magnetic field at P. The muons spin vector at the time of decay
+* defines a distribution of positron escape vectors. The particle is given a velocity C, and is allowed to escape.
+*
+*
+* %P
+* Input parameters:
+* xwidth [m] The width of the sample.
+* yheight [m] The height of the sample.
+* zdepth [m] The depth of the sample. (along z).
+* Bx [T] Magnetic field vector along x.
+* By [T] Magnetic field vector along y.
+* Bz [T] Magnetic field vector along z.
+* (none)
+*
+* %E
+*******************************************************************************/
+
+DEFINE COMPONENT Muon_magnet
+DEFINITION PARAMETERS ()
+SETTING PARAMETERS (xwidth, yheight, zdepth, Bx, By, Bz)
+OUTPUT PARAMETERS ()
+/* Neutron parameters: (x,y,z,vx,vy,vz,t,sx,sy,sz,p) */
+
+DECLARE
+%{
+    const double muon_gyromag_ratio=135.537e6*2*M_PI; /*rad/T*/
+    const double muon_lifetime=2.19709e-6; /*s*/
+    const double muon_decay_rate
+%}
+
+INITIALIZE
+%{
+%}
+
+
+TRACE
+%{
+    do {
+
+        if( (hit=box_intersect(&l0,&l1,x,y,z,vx,vy,vz,xwidth,yheight,zdepth))==0) break;
+
+        /*determine the stopping power of the muon sample, along the direction of the incoming particle*/
+        double mu=1;
+
+        /*sample is hit - how far to go?*/
+        double dl=l1-l0;
+
+        if(l0>0) PROP_DT(l0);
+        l1-=l0;
+
+        /*sample scattering point from TEX*/
+        double r=rand01();
+        r = -mu*log(1-r);
+        if (r>l1) break; /*muon passes through - should do via weighting*/
+
+        /*find decay time*/
+        r=rand01();
+        r = -(1.0/muon_lifetime)*log(1-r);
+
+        if(scalar_prod(sx,sy,sz,Bx,By,BVz)){
+            /*precess spin by t*gamma around the magnetic field vector at P*/
+            double B=sqrt(scalar_prod(Bx,By,Bz,Bx,By,Bz));
+            rotate(sx,sy,sz, sx,sy,sz, r*muon_gyromag_ratio*B, Bx,By,Bz);
+        }
+
+        /*do a decay event given the parity violation*/
+        /*pick an angle (unifromly distributed*/
+        double theta=rand01()*M_PI*2.0-M_PI;
+        /*adjust weight according to cosine function*/
+        p*=(1.0+cos(theta)/3.0)/(4*M_PI*M_PI);
+
+        /*to find an emission direction
+        * 1. find a vector perpendicular to the muon spin
+        * 2. rotate theta around that vector
+        * 3. find another vector perp. to 1st and muon spin.
+        * 4. rotate eta around that.
+        */
+        double eta= rand01()*M_PI;
+
+        double p1x,p1y,p1z,p2x,p2y,p2z;
+        normal_vec(&p1x,&p1y,&p1z,sx,sy,sz);
+        vec_prod(p2x,p2y,p2z,sx,sy,sz,p1x,p1y,p1z);
+        rotate(sx,sy,sz, sx,sy,sz, theta,p1x,p1y,p1z);
+        rotate(sx,sy,sz, sx,sy,sz, eta, p2x,p2y,p2z);
+
+        printf("MUON_MAG: %g %g %g %g\n",sx,sy,sz);
+
+    }
+%}
+
+MCDISPLAY
+%{
+  magnify("");
+  box(0,0,0,xwidth,yheight,zdepth);
+%}
+
+END
