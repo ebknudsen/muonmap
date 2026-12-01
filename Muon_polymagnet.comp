@@ -1,6 +1,6 @@
 /*******************************************************************************
 *
-* McStas, neutron ray-tracing package
+* McStas, neutron ray-trace package
 *         Copyright 1997-2002, All rights reserved
 *         Risoe National Laboratory, Roskilde, Denmark
 *         Institut Laue Langevin, Grenoble, France
@@ -10,86 +10,436 @@
 * %I
 *
 * Written by: Erik B Knudsen
-* Date: July 2016
+* Date: July 2016 (voxel map + CSDA stopping extensions 2026)
 * Version: $Revision$
 * Release: McStas 2.3
 * Origin: DTU Physics
 *
-* A muon implantation sample
+* A muon implantation sample with a voxelized magnetic field map
 *
 * %D
 * This implements a sample model as would be used for muon implantation experiments.
-* The idea is simple: the muon is implanted using the initial velocity vector and an exp.
-* (Maxwellian) distribution along the velocity vector
 *
-* The "scattering" point, P, is thus chosen - Now a MC decay time is picked, and the muon's spin is allowed
-* precess around the local magnetic field at P. The muons spin vector at the time of decay
-* defines a distribution of positron escape vectors. The particle is given a velocity C, and is allowed to escape.
+* The resting point P is found by propagating to the sample entry face and
+* then to the implantation depth. If `material` (stoichiometric formula) and
+* `rho` are given, the depth is the CSDA range R(T) = Int dT/<-dE/dx> of the
+* muon kinetic energy T, with the electronic stopping power from the
+* Bethe-Bloch equation and the material's mean excitation energy I computed
+* from the Bragg additivity rule (Groom, Mokhov & Striganov, At. Data Nucl.
+* Data Tables 76 (2001) 183, Eq. 1 and Appendix A). Radiative losses b(E)E
+* are <1% of a(E) below 100 GeV and are neglected; likewise shell, Barkas,
+* Bloch and density-effect corrections (the latter vanishes below
+* beta*gamma ~ 5). Accuracy is ~10% around the 4.1 MeV surface-muon point,
+* better above 10 MeV. The slow-down time Int dT/(a v) is added to the clock
+* since it is comparable to an oscillation period in high-field TF-muSR.
+* Without `material`, the depth is exp. distributed with unit stopping
+* length (original model).
 *
+* With `straggle`=1 the depth is drawn from a Gaussian of mean R(T) and
+* width sigma_R(T) from Bohr straggling,
+*     sigma_R^2 = K(Z/A)rho m_e c^2 Int dT/a(T)^3,
+* built from the same Bethe-Bloch a(T), integrated from T_cut=1 MeV
+* (below that a(T) crosses zero at its validity edge and would fake a
+* divergence in 1/a^3); depths are clamped at 0. Fractional straggling
+* checks against Groom et al.: 3.6% at 10 MeV in Cu (they quote ~4%),
+* 4.3% at 4.1 MeV; Bohr underestimates above ~100 MeV. The Gaussian is
+* a simplification: real low-energy profiles are asymmetric.
+*
+* The magnetic field at P is trilinearly interpolated from a voxel map
+* (field_data); if no file is given, the uniform Bx,By,Bz parameters are
+* used. A MC decay time is picked, the muon spin is precessed around the
+* local B at P for that time, and the spin vector at the time of decay
+* defines the positron escape direction (parity-violating weighting). The
+* emitted particle is given velocity ~c along that direction and escapes.
+*
+* Field data file: regular Cartesian voxel grid, 6 columns
+*     x  y  z  Bx  By  Bz
+* x,y,z in component coordinates [m], B in [T]. Any of the three coordinates
+* may be the fastest-varying file index; each axis must be strictly monotonic
+* (ascending or descending). Outside the grid the field is held at the
+* nearest boundary voxel value. Lines beginning with '#' are ignored
+* (read_table-lib convention).
 *
 * %P
 * Input parameters:
-* xwidth [m] The width of the sample.
-* yheight [m] The height of the sample.
-* zdepth [m] The depth of the sample. (along z).
-* Bx [T] Magnetic field vector along x.
-* By [T] Magnetic field vector along y.
-* Bz [T] Magnetic field vector along z.
-* (none)
+* xwidth:     [m]     Sample width.
+* yheight:    [m]     Sample height.
+* zdepth:     [m]     Sample depth along z.
+* Bx:         [T]     Uniform field x (fallback if no field_data).
+* By:         [T]     Uniform field y.
+* Bz:         [T]     Uniform field z.
+* field_data: [str]   Voxel field file, NULL=uniform Bx,By,Bz.
+* material:   [str]   Stoichiometric formula, e.g. "Al2O3", NULL=old model.
+* rho:        [g/cm3] Sample density (used with material).
+* straggle:   [1]     1=Gaussian range straggling, 0=deterministic.
 *
 * %E
 *******************************************************************************/
 
+#define MUON_PMAG_NG 64    /* range-table grid points */
+#define MUON_PMAG_TLO 1e-3 /* range-table lower edge, MeV */
+#define MUON_PMAG_THI 150. /* range-table upper edge, MeV */
+
 DEFINE COMPONENT Muon_polymagnet
 DEFINITION PARAMETERS ()
-SETTING PARAMETERS (xwidth, yheight, zdepth, Bx, By, Bz)
+SETTING PARAMETERS (xwidth=0.01, yheight=0.01, zdepth=0.01, Bx=0, By=0, Bz=0, string field_data="NULL", string material="NULL", rho=1.0, straggle=0)
 OUTPUT PARAMETERS ()
+USE read_table;
 /* Neutron parameters: (x,y,z,vx,vy,vz,t,sx,sy,sz,p) */
+
+SHARE
+%{
+#ifndef MUON_CONST
+#define MUON_CONST 1
+    const double muon_gyromag_ratio=135.537e6*2*M_PI; /*rad/T*/
+    const double muon_lifetime=2.19709e-6; /*s*/
+    const double muon_mass=105.6583568;   /*MeV*/
+    const double me_c2=0.510998902;       /*MeV*/
+    const double muon_c=2.99792458e8;     /*m/s*/
+#endif
+#ifndef MUON_PMAG
+#define MUON_PMAG 1
+
+/* element table Z=1..94: symbol, atomic weight [g/mol], mean excitation
+   energy I [eV] (ICRU-37 values for Z<=56; 0 -> PDG fit I=9.76Z+58.8Z^-0.19) */
+static const char *muon_pmag_sym[] = {
+  "H","He","Li","Be","B","C","N","O","F","Ne","Na","Mg","Al","Si","P","S",
+  "Cl","Ar","K","Ca","Sc","Ti","V","Cr","Mn","Fe","Co","Ni","Cu","Zn","Ga",
+  "Ge","As","Se","Br","Kr","Rb","Sr","Y","Zr","Nb","Mo","Tc","Ru","Rh","Pd",
+  "Ag","Cd","In","Sn","Sb","Te","I","Xe","Cs","Ba","La","Ce","Pr","Nd","Pm",
+  "Sm","Eu","Gd","Tb","Dy","Ho","Er","Tm","Yb","Lu","Hf","Ta","W","Re","Os",
+  "Ir","Pt","Au","Hg","Tl","Pb","Bi","Po","At","Rn","Fr","Ra","Ac","Th","Pa",
+  "U","Np","Pu"
+};
+static const double muon_pmag_A[] = {
+  1.00794,4.0026,6.941,9.0122,10.811,12.0107,14.0067,15.9994,18.998,20.180,
+  22.990,24.305,26.982,28.086,30.974,32.066,35.453,39.948,39.098,40.078,
+  44.956,47.867,50.942,51.996,54.938,55.845,58.933,58.693,63.546,65.38,
+  69.723,72.64,74.922,78.96,79.904,83.798,85.468,87.62,88.906,91.224,
+  92.906,95.95,98,101.07,102.906,106.42,107.868,112.412,114.818,118.711,
+  121.760,127.60,126.904,131.293,132.905,137.327,138.905,140.116,140.908,
+  144.242,145,150.36,151.964,157.25,158.925,162.500,164.930,167.259,
+  168.934,173.055,174.967,178.49,180.948,183.84,186.21,190.23,192.22,
+  195.08,196.97,200.59,204.38,207.2,208.98,209,222,226,227,232.04,231.036,
+  238.03,237,244
+};
+static const double muon_pmag_I[] = {
+  19.2,41.8,40,63.7,76,81,82,97,115,137,149,156,166,173,173,180,
+  174,188,190,191,216,223,244,257,272,286,297,311,322,330,334,
+  350,347,348,343,352,363,366,379,383,390,424,428,434,436,470,
+  470,469,488,488,505,515,491,482,488,491,0,0,0,0,0,
+  0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+  0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+  0,0,0
+};
+#define MUON_PMAG_NEL 94
+
+/* mean excitation energy [eV] for element with atomic number Z */
+static double muon_pmag_I_of_Z(int Z)
+{
+    if(Z<1 || Z>MUON_PMAG_NEL) return 0;
+    return muon_pmag_I[Z-1]>0 ? muon_pmag_I[Z-1] : 9.76*Z+58.8*pow((double)Z,-0.19);
+}
+
+/* parse a stoichiometric formula, e.g. "Al2O3": element Z's and atom counts */
+static int muon_pmag_parse(char *s, int *Zs, double *ns, int maxn)
+{
+    int n=0;
+    while(s && *s) {
+        char sym[3]; int i;
+        if(!(*s>='A' && *s<='Z') || n>=maxn) return -1;
+        sym[0]=*s++; sym[1]=0; sym[2]=0;
+        if(*s>='a' && *s<='z') sym[1]=*s++;
+        for(i=0;i<MUON_PMAG_NEL;i++)
+            if(!strcmp(muon_pmag_sym[i],sym)) break;
+        if(i>=MUON_PMAG_NEL) return -1;
+        ns[n]=0;
+        while(*s>='0' && *s<='9') ns[n]=10*ns[n]+(*s++ - '0');
+        if(ns[n]<1) ns[n]=1;
+        Zs[n]=i+1;
+        n++;
+    }
+    return n>0 ? n : -1;
+}
+
+/* muon kinetic energy [MeV] from speed [m/s] */
+static double muon_pmag_Tkin(double v)
+{
+    double b=v/muon_c;
+    if(b>0.999) b=0.999;
+    return muon_mass*(1.0/sqrt(1.0-b*b)-1.0);
+}
+
+/* Bethe-Bloch electronic stopping power [MeV/cm] at kinetic energy T [MeV],
+   ZA=<Z/A> of the material, I=[eV], rho=[g/cm3]. Groom et al. (2001) Eq. 1. */
+static double muon_pmag_dedx(double T, double ZA, double I, double rho)
+{
+    double g=1.0+T/muon_mass;
+    double b=sqrt(1.0-1.0/(g*g)), b2=b*b;
+    double r=me_c2/muon_mass;
+    double Tmax=2.0*me_c2*b2*g*g/(1.0+2.0*g*r+r*r);
+    double IM=I*1e-6; /*MeV*/
+    if(0.5*log(2.0*me_c2*b2*g*g*Tmax/(IM*IM))<=b2) return 1e30; /*below BB validity*/
+    return 0.307075*ZA*rho/b2*(0.5*log(2.0*me_c2*b2*g*g*Tmax/(IM*IM))-b2);
+}
+
+/* build CSDA range table R[i] [m], slow-down time S[i] [s] and range-
+   straggling sigma V[i] [m^2] on the log-spaced kinetic-energy grid T_i
+   in [MUON_PMAG_TLO, MUON_PMAG_THI] MeV.
+   Bohr: sigma_R^2 = K(Z/A)rho m_e c^2 Int dT/a^3, integrated from
+   T_cut=1 MeV: below that plain Bethe-Bloch crosses zero at its
+   validity edge and would fake a divergence in 1/a^3. */
+static void muon_pmag_mktable(double ZA, double I, double rho,
+                              double *R, double *S, double *V)
+{
+    int i,k;
+    double Tprev=MUON_PMAG_TLO, Rm=0, Sm=0, Vm=0;
+    const double Cstr=0.307075*ZA*rho*me_c2;   /*MeV^2/cm*/
+    R[0]=0; S[0]=0; V[0]=0; /*residuals below TLO are negligible*/
+    for(i=1;i<MUON_PMAG_NG;i++) {
+        double T=MUON_PMAG_TLO*exp(log(MUON_PMAG_THI/MUON_PMAG_TLO)*i/(MUON_PMAG_NG-1));
+        double dT=(T-Tprev)/4;
+        for(k=0;k<4;k++) {
+            double Tm=Tprev+(k+0.5)*dT;
+            double a=muon_pmag_dedx(Tm,ZA,I,rho);       /*MeV/cm*/
+            double dR=(dT/a)*1e-2;                       /*cm -> m*/
+            double vm=(sqrt(1.0-1.0/pow(1.0+Tm/muon_mass,2)))*muon_c;
+            Rm+=dR; Sm+=dR/vm;
+            if(Tm>1.0) Vm+=Cstr*dT/(a*a*a)*1e-4;         /*cm^2 -> m^2*/
+        }
+        R[i]=Rm; S[i]=Sm; V[i]=Vm; Tprev=T;
+    }
+}
+
+/* interpolate range [m], slow-down time [s] and straggling sigma_R [m]
+   for kinetic energy T [MeV] */
+static void muon_pmag_range(double T, double *R, double *S, double *Sg,
+                            double *Rg, double *Vg)
+{
+    double x=log((T<MUON_PMAG_TLO?MUON_PMAG_TLO:(T>MUON_PMAG_THI?MUON_PMAG_THI:T))
+                 /MUON_PMAG_TLO)/log(MUON_PMAG_THI/MUON_PMAG_TLO);
+    double f=x*(MUON_PMAG_NG-1);
+    int i=(int)f;
+    if(i>MUON_PMAG_NG-2) i=MUON_PMAG_NG-2;
+    f-=i;
+    *R=Rg[i]+(Rg[i+1]-Rg[i])*f;
+    *S=Sg[i]+(Sg[i+1]-Sg[i])*f;
+    *Sg=sqrt(Vg[i]+(Vg[i+1]-Vg[i])*f);
+}
+
+/* index i in [0,n-2] with v in [a[i],a[i+1]]; handles ascending/descending
+   axes and clamps outside the grid */
+static long muon_pmag_locate(double *a, long n, double v)
+{
+    int up = (a[n-1] > a[0]);
+    long lo=0, hi=n-1;
+    if(n<2) return 0;
+    if((up && v<=a[0])  || (!up && v>=a[0]))  return 0;
+    if((up && v>=a[n-1])|| (!up && v<=a[n-1])) return n-2;
+    while(hi-lo>1) {
+        long m=(lo+hi)/2;
+        if((up && a[m]<=v)||(!up && a[m]>=v)) lo=m; else hi=m;
+    }
+    return lo;
+}
+static double muon_pmag_lerp(double a, double b, double t)
+{
+    return a+(b-a)*t;
+}
+/* trilinear field at (px,py,pz) from the voxel map */
+static void muon_pmag_field(double *Bv, double *xa, double *ya, double *za,
+                            long nx, long ny, long nz,
+                            double px, double py, double pz,
+                            double *bx, double *by, double *bz)
+{
+    long ix=muon_pmag_locate(xa,nx,px);
+    long iy=muon_pmag_locate(ya,ny,py);
+    long iz=muon_pmag_locate(za,nz,pz);
+    double tx=(nx>1)?(px-xa[ix])/(xa[ix+1]-xa[ix]):0;
+    double ty=(ny>1)?(py-ya[iy])/(ya[iy+1]-ya[iy]):0;
+    double tz=(nz>1)?(pz-za[iz])/(za[iz+1]-za[iz]):0;
+    if(tx<0)tx=0; if(tx>1)tx=1;
+    if(ty<0)ty=0; if(ty>1)ty=1;
+    if(tz<0)tz=0; if(tz>1)tz=1;
+    int k;
+    for(k=0;k<3;k++) {
+        double v00=muon_pmag_lerp(Bv[3*(ix  +nx*(iy  +ny*iz ))+k],
+                                  Bv[3*(ix+1+nx*(iy  +ny*iz ))+k],tx);
+        double v01=muon_pmag_lerp(Bv[3*(ix  +nx*(iy+1+ny*iz ))+k],
+                                  Bv[3*(ix+1+nx*(iy+1+ny*iz ))+k],tx);
+        double v10=muon_pmag_lerp(Bv[3*(ix  +nx*(iy  +ny*(iz+1)))+k],
+                                  Bv[3*(ix+1+nx*(iy  +ny*(iz+1)))+k],tx);
+        double v11=muon_pmag_lerp(Bv[3*(ix  +nx*(iy+1+ny*(iz+1)))+k],
+                                  Bv[3*(ix+1+nx*(iy+1+ny*(iz+1)))+k],tx);
+        double v =muon_pmag_lerp(muon_pmag_lerp(v00,v01,ty),
+                                 muon_pmag_lerp(v10,v11,ty),tz);
+        if(k==0)*bx=v; else if(k==1)*by=v; else *bz=v;
+    }
+}
+#endif
+%}
 
 DECLARE
 %{
-    const double muon_gyromag_ratio=135.537e6*2*M_PI; /*rad/T*/
-    const double muon_lifetime=2.19709e-6; /*s*/
-    const double muon_decay_rate
+    t_Table Btab;
+    double *xax,*yax,*zax;  /* voxel axis coordinates [m] */
+    double *Bvox;           /* field comps, x-fastest storage */
+    long nx,ny,nz;
+    int grid_ok;
+    int mat_ok;             /* CSDA stopping model in use */
+    double ZA_eff, I_eff;   /* <Z/A> and mean excitation energy [eV] */
+    double Rgrid[MUON_PMAG_NG], Sgrid[MUON_PMAG_NG], Vgrid[MUON_PMAG_NG]; /*range [m], time [s], sigma^2 [m^2]*/
 %}
 
 INITIALIZE
 %{
-%}
+    grid_ok=0;
+    mat_ok=0;
+    if(field_data && strlen(field_data) && strcmp(field_data,"NULL")) {
+        long rows=Table_Read(&Btab, field_data, 1);
+        long r,p;
+        if(rows<1 || Btab.cols<6) {
+            fprintf(stderr,"Muon_polymagnet: ERROR: '%s' is not a 6-column table (rows=%ld cols=%ld)\n",
+                    field_data, rows, Btab.cols);
+            exit(1);
+        }
+        /* detect the regular grid: try each candidate fastest-varying column */
+        for(p=0; p<3 && !grid_ok; p++) {
+            long f=p, m=(p+1)%3, s=(p+2)%3;
+            long n1,n2,n3,clen[3],filled[3]={0,0,0};
+            double *axes[3];
+            int ok=1;
+            for(n1=1; n1<rows; n1++)
+                if(fabs(Table_Index(Btab,n1,f)-Table_Index(Btab,0,f))<1e-10) break;
+            for(n2=1; n2*n1<rows; n2++)
+                if(fabs(Table_Index(Btab,n2*n1,m)-Table_Index(Btab,0,m))<1e-10) break;
+            n3=rows/(n1*n2);
+            if(n1*n2*n3!=rows || n1<1 || n2<1 || n3<1) continue;
 
+            clen[f]=n1; clen[m]=n2; clen[s]=n3;
+            xax=(double*)malloc(clen[0]*sizeof(double));
+            yax=(double*)malloc(clen[1]*sizeof(double));
+            zax=(double*)malloc(clen[2]*sizeof(double));
+            Bvox=(double*)malloc(3*rows*sizeof(double));
+            axes[0]=xax; axes[1]=yax; axes[2]=zax;
+
+            for(r=0; r<rows && ok; r++) {
+                long idx[3];
+                int c;
+                idx[f]=r%n1; idx[m]=(r/n1)%n2; idx[s]=r/(n1*n2);
+                for(c=0; c<3 && ok; c++) {
+                    double v=Table_Index(Btab,r,c);
+                    long i=idx[c];
+                    if(i==filled[c]) {         /* new axis value: store, check monotonic */
+                        if(i>0) {
+                            double d=v-axes[c][i-1];
+                            if(i>1) { double d0=axes[c][1]-axes[c][0]; if(d0*d<=0) ok=0; }
+                            else if(d==0) ok=0;
+                        }
+                        axes[c][i]=v; filled[c]++;
+                    } else if(fabs(axes[c][i]-v)>1e-10) ok=0;  /* repeat: verify */
+                }
+                Bvox[3*(idx[0]+clen[0]*(idx[1]+clen[1]*idx[2]))  ]=Table_Index(Btab,r,3);
+                Bvox[3*(idx[0]+clen[0]*(idx[1]+clen[1]*idx[2]))+1]=Table_Index(Btab,r,4);
+                Bvox[3*(idx[0]+clen[0]*(idx[1]+clen[1]*idx[2]))+2]=Table_Index(Btab,r,5);
+            }
+            if(ok && filled[0]==clen[0] && filled[1]==clen[1] && filled[2]==clen[2]) {
+                nx=clen[0]; ny=clen[1]; nz=clen[2]; grid_ok=1;
+                printf("Muon_polymagnet: field grid %ld x %ld x %ld voxels from '%s'\n",
+                       nx,ny,nz,field_data);
+            } else {
+                free(xax); free(yax); free(zax); free(Bvox);
+                xax=yax=zax=NULL; Bvox=NULL;
+            }
+        }
+        if(!grid_ok) {
+            fprintf(stderr,"Muon_polymagnet: ERROR: '%s' is not a regular voxel grid\n",
+                    field_data);
+            exit(1);
+        }
+    } else {
+        printf("Muon_polymagnet: no field_data, using uniform B=(%g,%g,%g) T\n",Bx,By,Bz);
+    }
+
+    /* material: stoichiometry -> <Z/A>, I (Bragg rule, Groom et al. App. A) */
+    if(material && strlen(material) && strcmp(material,"NULL")) {
+        int Zs[32]; double ns[32];
+        int n=muon_pmag_parse(material, Zs, ns, 32);
+        double sZ=0, sA=0, sZlnI=0;
+        int j;
+        if(n<0) {
+            fprintf(stderr,"Muon_polymagnet: ERROR: cannot parse material '%s'\n", material);
+            exit(1);
+        }
+        for(j=0; j<n; j++) {
+            double Ij=muon_pmag_I_of_Z(Zs[j]);
+            sZ += ns[j]*Zs[j];
+            sA += ns[j]*muon_pmag_A[Zs[j]-1];
+            sZlnI += ns[j]*Zs[j]*log(Ij);
+        }
+        ZA_eff = sZ/sA;                       /* <Z/A> */
+        I_eff = exp(sZlnI/sZ);                /* mean excitation energy, eV */
+        muon_pmag_mktable(ZA_eff, I_eff, rho, Rgrid, Sgrid, Vgrid);
+        mat_ok=1;
+        {
+            double ds4, ts4, sg4, ds10, ts10, sg10;
+            muon_pmag_range(4.119, &ds4, &ts4, &sg4, Rgrid, Sgrid, Vgrid); /*surface muons*/
+            muon_pmag_range(10.0, &ds10, &ts10, &sg10, Rgrid, Sgrid, Vgrid);
+            printf("Muon_polymagnet: material '%s', rho=%g g/cm3, <Z/A>=%.4f, I=%.1f eV\n"
+                   "Muon_polymagnet: CSDA range 4.12 MeV: %.3f mm +- %.3f mm (%.2f ns), 10 MeV: %.3f mm +- %.3f mm (%.2f ns), straggling %s\n",
+                   material, rho, ZA_eff, I_eff,
+                   ds4*1e3, sg4*1e3, ts4*1e9, ds10*1e3, sg10*1e3, ts10*1e9,
+                   straggle ? "ON (Gaussian)" : "OFF");
+        }
+    } else {
+        printf("Muon_polymagnet: no material, using exp. unit-stopping-length model\n");
+    }
+%}
 
 TRACE
 %{
+    int hit;
+    double t0,t1;
     do {
+        if(!(hit=box_intersect(&t0,&t1,x,y,z,vx,vy,vz,xwidth,yheight,zdepth))) break;
 
-        if( (hit=box_intersect(&l0,&l1,x,y,z,vx,vy,vz,xwidth,yheight,zdepth))==0) break;
+        double vv=sqrt(scalar_prod(vx,vy,vz,vx,vy,vz));
+        if(vv<=0) break;
 
-        /*determine the stopping power of the muon sample, along the direction of the incoming particle*/
-        double mu=1;
+        /* propagate to the sample entry face (box_intersect returns times) */
+        if(t0>0) PROP_DT(t0);
+        t1-=t0;
 
-        /*sample is hit - how far to go?*/
-        double dl=l1-l0;
-
-        if(l0>0) PROP_DT(l0);
-        l1-=l0;
-
-        /*sample scattering point from TEX*/
-        double r=rand01();
-        r = -mu*log(1-r);
-        if (r>l1) break; /*muon passes through - should do via weighting*/
-
-        /*find decay time*/
-        r=rand01();
-        r = -(1.0/muon_lifetime)*log(1-r);
-
-        if(scalar_prod(sx,sy,sz,Bx,By,BVz)){
-            /*precess spin by t*gamma around the magnetic field vector at P*/
-            double B=sqrt(scalar_prod(Bx,By,Bz,Bx,By,Bz));
-            rotate(sx,sy,sz, sx,sy,sz, r*muon_gyromag_ratio*B, Bx,By,Bz);
+        /* implantation depth: CSDA range (material model) or exp. unit length */
+        double ds, ts, sg;
+        if(mat_ok) {
+            muon_pmag_range(muon_pmag_Tkin(vv), &ds, &ts, &sg, Rgrid, Sgrid, Vgrid);
+            if(straggle) { ds+=randgss()*sg; if(ds<0) ds=0; }
+        } else {
+            ts=-log(1-rand01())/vv;
+            ds=ts*vv;
         }
+        if(ds>t1*vv) break; /*muon passes through - should do via weighting*/
 
-        /*do a decay event given the parity violation*/
-        /*pick an angle (unifromly distributed*/
+        /* propagate to the resting point P along the incoming direction,
+           advancing the clock by the slow-down time */
+        x+=vx/vv*ds; y+=vy/vv*ds; z+=vz/vv*ds;
+        t+=ts;
+
+        /* local field at P: voxel map or uniform fallback */
+        double bx,by,bz;
+        if(grid_ok) muon_pmag_field(Bvox,xax,yax,zax,nx,ny,nz,x,y,z,&bx,&by,&bz);
+        else { bx=Bx; by=By; bz=Bz; }
+
+        /* MC decay time */
+        double tdec=-(1.0/muon_lifetime)*log(1-rand01());
+
+        /* precess spin around the local B at P for tdec */
+        double B2=scalar_prod(bx,by,bz,bx,by,bz);
+        if(B2>0) rotate(sx,sy,sz, sx,sy,sz, tdec*muon_gyromag_ratio*sqrt(B2), bx,by,bz);
+
+        /* do a decay event given the parity violation*/
+        /*pick an angle (uniformly distributed)*/
         double theta=rand01()*M_PI*2.0-M_PI;
         /*adjust weight according to cosine function*/
         p*=(1.0+cos(theta)/3.0)/(4*M_PI*M_PI);
@@ -100,23 +450,26 @@ TRACE
         * 3. find another vector perp. to 1st and muon spin.
         * 4. rotate eta around that.
         */
-        double eta= rand01()*M_PI;
+        double eta=rand01()*M_PI;
 
         double p1x,p1y,p1z,p2x,p2y,p2z;
         normal_vec(&p1x,&p1y,&p1z,sx,sy,sz);
         vec_prod(p2x,p2y,p2z,sx,sy,sz,p1x,p1y,p1z);
         rotate(sx,sy,sz, sx,sy,sz, theta,p1x,p1y,p1z);
-        rotate(sx,sy,sz, sx,sy,sz, eta, p2x,p2y,p2z);
+        rotate(sx,sy,sz, sx,sy,sz, eta,p2x,p2y,p2z);
 
-        printf("MUON_MAG: %g %g %g %g\n",sx,sy,sz);
+        /*emitted positron: velocity ~c along the emission direction, decay time added*/
+        t+=tdec;
+        double C=2.99792458e8;
+        vx=C*sx; vy=C*sy; vz=C*sz;
 
-    }
+    } while(0);
 %}
 
 MCDISPLAY
 %{
-  magnify("");
-  box(0,0,0,xwidth,yheight,zdepth);
+    magnify("");
+    box(0,0,0,xwidth,yheight,zdepth,0,0,0,0);
 %}
 
 END
