@@ -100,7 +100,15 @@ TRACE
 /* The muon beam axis is +z. Place your muon/positron source upstream */
 /* and your sample here.                                              */
 /* ------------------------------------------------------------------ */
-COMPONENT sample = Arm() AT (0,0,0) ABSOLUTE
+COMPONENT source = Arm()
+AT(0, 0, 0) ABSOLUTE
+
+COMPONENT sample = Muon_polymagnet(
+    xwidth=0.03, yheight=0.02, zdepth=0.01,
+    Bx=0, By=1.0, Bz=0)
+AT(0, 0, 2) RELATIVE source
+
+/* ---- the detector blocks --- */
 
 /* ---- four chords of 10 units ------------------------------------- */
 /* fwd_hi: downstream, take-off 60.0 deg, r = 161 mm                  */
