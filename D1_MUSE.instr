@@ -1,0 +1,276 @@
+/*******************************************************************************
+ * D1_MuSR.instr
+ *
+ * McStas model of the D1 endstation (Kalliope-era) of the D-line, MUSE,
+ * J-PARC MLF.
+ *
+ * Geometry reference:
+ *   K. M. Kojima et al., "New muSR spectrometer at J-PARC MUSE based on
+ *   Kalliope detectors", J. Phys.: Conf. Ser. 551, 012063 (2014),
+ *   Fig. 2, Fig. 6, Table 1.
+ *   corroborated by: KEK MSL Activity Report 2013 (20 modules at
+ *   commissioning); Quantum Beam Sci. 1 (2017) 11 (photos, 40 units,
+ *   21.2% of solid angle); "Negative muon beam status at the D-line of
+ *   MUSE, J-PARC", Hyperfine Interact. (2024) Fig. 5 (photos: two
+ *   elevation rows per direction, ~10 units per chord); Kojima et al.,
+ *   JPS Conf. Proc. 21 (2018) 011062 (twin S1-ARTEMIS instrument).
+ *
+ *   Layout (four chords of 10 Kalliope units each, 40 units total):
+ *     - each Kalliope unit: 32 cubes = 16 telescopes (2 deep);
+ *       front face 8 x 2 elements of 1 cm^2 = 80 mm azimuthal x 20 mm
+ *       vertical.
+ *     - downstream (fwd) and upstream (bwd) of the sample, TWO chords
+ *       each, at the take-off angles/radii read from Kojima Fig. 6:
+ *           chord "hi": take-off 60.0 deg,  front-face centre r=161 mm
+ *           chord "lo": take-off 51.6 deg,  front-face centre r=180 mm
+ *       (measured in the vertical plane through the beam axis).
+ *     - chord (ring) radii about the beam axis: 161*sin60=139.4 mm and
+ *       180*sin51.6=141.1 mm; chord spacing for 10 units is 86-87 mm,
+ *       so exactly 10 units of 80 mm azimuthal width fit per ring.
+ *     - 4 x 10 x 32 = 1280 scintillator channels (640 telescope pairs),
+ *       ~18-21% of 4pi (published value: 21.2%).
+ *   - 0.4 T longitudinal-field magnet along the beam axis (not modelled).
+ *
+ * STAGGER FLAG: whether the "lo" chords are azimuthally offset by half
+ *   a slot (+18 deg) relative to the "hi" chords is NOT resolved by the
+ *   available photos (Springer 2024 Fig. 5). The instrument parameter
+ *   `stagger` (default 1) selects:
+ *     stagger=1  -> "lo" chords rotated +18 deg (half slot) w.r.t. "hi"
+ *     stagger=0  -> "lo" chords azimuthally aligned with "hi" chords
+ *
+ * Arm hierarchy per detector unit:
+ *   SAMPLE (origin, beam along +z)
+ *     -> az_XX   : azimuthal Arm about the beam axis (phi = k*36 deg;
+ *                  "lo" chords offset by 18*stagger deg)
+ *        -> tilt_XX : take-off Arm, ROTATED ABOUT LOCAL X by the polar
+ *                  angle theta (backward chords: 180-theta). With the
+ *                  take-off about x (not y), the tilted frame directly
+ *                  has:
+ *                    local z : line of sight (sample -> detector)
+ *                    local x : azimuthal tangent  -> xwidth (80 mm,
+ *                              8 elements) lies ALONG THE CHORD, as in
+ *                              Kojima Fig. 6 tail view
+ *                    local y : projection of the vertical onto the
+ *                              screen plane -> yheight (20 mm, 2 el.)
+ *             -> PSD_monitor : at (0,0,r) in that frame, nx=8 x ny=2
+ *                              bins mapping the 8x2 element face.
+ *
+ * NOTE: McStas transports *neutrons*. For a muon/positron study treat
+ * the decay positrons as the traced rays (muSR-specific source needed
+ * upstream of the sample). Monitors are non-intrusive
+ * (restore_neutron=1) so one ray is scored by every chord it crosses.
+ ******************************************************************************/
+
+DEFINE INSTRUMENT D1_MuSR(
+    theta_hi_deg=60.0,
+    theta_lo_deg=51.6,
+    r_hi=0.161,
+    r_lo=0.180,
+    n_az=10,
+    w=0.080,
+    det_height=0.020,
+    stagger=1)
+
+DECLARE %{
+  // nothing extra needed
+%}
+
+INITIALIZE %{
+  // Chord spacing between adjacent unit centres on each ring; a screen
+  // wider than its chord makes the polygonal ring interpenetrate.
+  double chord_hi = 2.0*r_hi*sin(theta_hi_deg*(PI/180.0))*sin(PI/n_az);
+  double chord_lo = 2.0*r_lo*sin(theta_lo_deg*(PI/180.0))*sin(PI/n_az);
+  printf("D1_MuSR: hi chords theta=%g deg r=%g m chord=%.4f m; lo chords theta=%g deg r=%g m chord=%.4f m; %d units/ring; lo-chord stagger=%s\n",
+         theta_hi_deg, r_hi, chord_hi, theta_lo_deg, r_lo, chord_lo, n_az,
+         (stagger>0.5 ? "on (+18 deg)" : "off (aligned)"));
+  if (w >= chord_hi)
+    fprintf(stderr,"D1_MuSR: WARNING w (%g m) >= chord spacing hi (%g m): screens overlap\n",
+            w, chord_hi);
+  if (w >= chord_lo)
+    fprintf(stderr,"D1_MuSR: WARNING w (%g m) >= chord spacing lo (%g m): screens overlap\n",
+            w, chord_lo);
+  if (n_az < 1)  { fprintf(stderr,"D1_MuSR: n_az must be >= 1\n"); exit(1); }
+  if (r_hi <= 0 || r_lo <= 0) { fprintf(stderr,"D1_MuSR: r must be > 0\n"); exit(1); }
+%}
+
+TRACE
+
+/* ------------------------------------------------------------------ */
+/* Sample position: origin of the polar coordinate system.            */
+/* The muon beam axis is +z. Place your muon/positron source upstream */
+/* and your sample here.                                              */
+/* ------------------------------------------------------------------ */
+COMPONENT sample = Arm() AT (0,0,0) ABSOLUTE
+
+/* ---- four chords of 10 units ------------------------------------- */
+/* fwd_hi: downstream, take-off 60.0 deg, r = 161 mm                  */
+COMPONENT az_fwd_hi_0 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(0*36.0)) RELATIVE sample
+COMPONENT tilt_fwd_hi_0 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED (theta_hi_deg, 0, 0) RELATIVE PREVIOUS
+COMPONENT det_fwd_hi_0 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_fwd_hi_0")
+  AT (0,0,r_hi) RELATIVE PREVIOUS GROUP fwd
+COMPONENT az_fwd_hi_1 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(1*36.0)) RELATIVE sample
+COMPONENT tilt_fwd_hi_1 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED (theta_hi_deg, 0, 0) RELATIVE PREVIOUS
+COMPONENT det_fwd_hi_1 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_fwd_hi_1")
+  AT (0,0,r_hi) RELATIVE PREVIOUS GROUP fwd
+COMPONENT az_fwd_hi_2 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(2*36.0)) RELATIVE sample
+COMPONENT tilt_fwd_hi_2 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED (theta_hi_deg, 0, 0) RELATIVE PREVIOUS
+COMPONENT det_fwd_hi_2 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_fwd_hi_2")
+  AT (0,0,r_hi) RELATIVE PREVIOUS GROUP fwd
+COMPONENT az_fwd_hi_3 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(3*36.0)) RELATIVE sample
+COMPONENT tilt_fwd_hi_3 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED (theta_hi_deg, 0, 0) RELATIVE PREVIOUS
+COMPONENT det_fwd_hi_3 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_fwd_hi_3")
+  AT (0,0,r_hi) RELATIVE PREVIOUS GROUP fwd
+COMPONENT az_fwd_hi_4 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(4*36.0)) RELATIVE sample
+COMPONENT tilt_fwd_hi_4 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED (theta_hi_deg, 0, 0) RELATIVE PREVIOUS
+COMPONENT det_fwd_hi_4 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_fwd_hi_4")
+  AT (0,0,r_hi) RELATIVE PREVIOUS GROUP fwd
+COMPONENT az_fwd_hi_5 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(5*36.0)) RELATIVE sample
+COMPONENT tilt_fwd_hi_5 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED (theta_hi_deg, 0, 0) RELATIVE PREVIOUS
+COMPONENT det_fwd_hi_5 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_fwd_hi_5")
+  AT (0,0,r_hi) RELATIVE PREVIOUS GROUP fwd
+COMPONENT az_fwd_hi_6 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(6*36.0)) RELATIVE sample
+COMPONENT tilt_fwd_hi_6 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED (theta_hi_deg, 0, 0) RELATIVE PREVIOUS
+COMPONENT det_fwd_hi_6 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_fwd_hi_6")
+  AT (0,0,r_hi) RELATIVE PREVIOUS GROUP fwd
+COMPONENT az_fwd_hi_7 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(7*36.0)) RELATIVE sample
+COMPONENT tilt_fwd_hi_7 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED (theta_hi_deg, 0, 0) RELATIVE PREVIOUS
+COMPONENT det_fwd_hi_7 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_fwd_hi_7")
+  AT (0,0,r_hi) RELATIVE PREVIOUS GROUP fwd
+COMPONENT az_fwd_hi_8 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(8*36.0)) RELATIVE sample
+COMPONENT tilt_fwd_hi_8 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED (theta_hi_deg, 0, 0) RELATIVE PREVIOUS
+COMPONENT det_fwd_hi_8 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_fwd_hi_8")
+  AT (0,0,r_hi) RELATIVE PREVIOUS GROUP fwd
+COMPONENT az_fwd_hi_9 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(9*36.0)) RELATIVE sample
+COMPONENT tilt_fwd_hi_9 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED (theta_hi_deg, 0, 0) RELATIVE PREVIOUS
+COMPONENT det_fwd_hi_9 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_fwd_hi_9")
+  AT (0,0,r_hi) RELATIVE PREVIOUS GROUP fwd
+
+/* fwd_lo: downstream, take-off 51.6 deg, r = 180 mm;
+   azimuthal offset 18*stagger deg (set stagger=0 to align with fwd_hi) */
+COMPONENT az_fwd_lo_0 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(0*36.0+18.0*stagger)) RELATIVE sample
+COMPONENT tilt_fwd_lo_0 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED (theta_lo_deg, 0, 0) RELATIVE PREVIOUS
+COMPONENT det_fwd_lo_0 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_fwd_lo_0")
+  AT (0,0,r_lo) RELATIVE PREVIOUS GROUP fwd
+COMPONENT az_fwd_lo_1 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(1*36.0+18.0*stagger)) RELATIVE sample
+COMPONENT tilt_fwd_lo_1 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED (theta_lo_deg, 0, 0) RELATIVE PREVIOUS
+COMPONENT det_fwd_lo_1 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_fwd_lo_1")
+  AT (0,0,r_lo) RELATIVE PREVIOUS GROUP fwd
+COMPONENT az_fwd_lo_2 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(2*36.0+18.0*stagger)) RELATIVE sample
+COMPONENT tilt_fwd_lo_2 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED (theta_lo_deg, 0, 0) RELATIVE PREVIOUS
+COMPONENT det_fwd_lo_2 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_fwd_lo_2")
+  AT (0,0,r_lo) RELATIVE PREVIOUS GROUP fwd
+COMPONENT az_fwd_lo_3 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(3*36.0+18.0*stagger)) RELATIVE sample
+COMPONENT tilt_fwd_lo_3 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED (theta_lo_deg, 0, 0) RELATIVE PREVIOUS
+COMPONENT det_fwd_lo_3 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_fwd_lo_3")
+  AT (0,0,r_lo) RELATIVE PREVIOUS GROUP fwd
+COMPONENT az_fwd_lo_4 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(4*36.0+18.0*stagger)) RELATIVE sample
+COMPONENT tilt_fwd_lo_4 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED (theta_lo_deg, 0, 0) RELATIVE PREVIOUS
+COMPONENT det_fwd_lo_4 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_fwd_lo_4")
+  AT (0,0,r_lo) RELATIVE PREVIOUS GROUP fwd
+COMPONENT az_fwd_lo_5 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(5*36.0+18.0*stagger)) RELATIVE sample
+COMPONENT tilt_fwd_lo_5 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED (theta_lo_deg, 0, 0) RELATIVE PREVIOUS
+COMPONENT det_fwd_lo_5 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_fwd_lo_5")
+  AT (0,0,r_lo) RELATIVE PREVIOUS GROUP fwd
+COMPONENT az_fwd_lo_6 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(6*36.0+18.0*stagger)) RELATIVE sample
+COMPONENT tilt_fwd_lo_6 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED (theta_lo_deg, 0, 0) RELATIVE PREVIOUS
+COMPONENT det_fwd_lo_6 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_fwd_lo_6")
+  AT (0,0,r_lo) RELATIVE PREVIOUS GROUP fwd
+COMPONENT az_fwd_lo_7 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(7*36.0+18.0*stagger)) RELATIVE sample
+COMPONENT tilt_fwd_lo_7 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED (theta_lo_deg, 0, 0) RELATIVE PREVIOUS
+COMPONENT det_fwd_lo_7 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_fwd_lo_7")
+  AT (0,0,r_lo) RELATIVE PREVIOUS GROUP fwd
+COMPONENT az_fwd_lo_8 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(8*36.0+18.0*stagger)) RELATIVE sample
+COMPONENT tilt_fwd_lo_8 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED (theta_lo_deg, 0, 0) RELATIVE PREVIOUS
+COMPONENT det_fwd_lo_8 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_fwd_lo_8")
+  AT (0,0,r_lo) RELATIVE PREVIOUS GROUP fwd
+COMPONENT az_fwd_lo_9 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(9*36.0+18.0*stagger)) RELATIVE sample
+COMPONENT tilt_fwd_lo_9 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED (theta_lo_deg, 0, 0) RELATIVE PREVIOUS
+COMPONENT det_fwd_lo_9 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_fwd_lo_9")
+  AT (0,0,r_lo) RELATIVE PREVIOUS GROUP fwd
+
+/* bwd_hi: upstream, take-off 60.0 deg from -z axis, r = 161 mm        */
+COMPONENT az_bwd_hi_0 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(0*36.0)) RELATIVE sample
+COMPONENT tilt_bwd_hi_0 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED ((180.0-theta_hi_deg), 0, 0) RELATIVE PREVIOUS
+COMPONENT det_bwd_hi_0 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_bwd_hi_0")
+  AT (0,0,r_hi) RELATIVE PREVIOUS GROUP bwd
+COMPONENT az_bwd_hi_1 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(1*36.0)) RELATIVE sample
+COMPONENT tilt_bwd_hi_1 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED ((180.0-theta_hi_deg), 0, 0) RELATIVE PREVIOUS
+COMPONENT det_bwd_hi_1 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_bwd_hi_1")
+  AT (0,0,r_hi) RELATIVE PREVIOUS GROUP bwd
+COMPONENT az_bwd_hi_2 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(2*36.0)) RELATIVE sample
+COMPONENT tilt_bwd_hi_2 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED ((180.0-theta_hi_deg), 0, 0) RELATIVE PREVIOUS
+COMPONENT det_bwd_hi_2 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_bwd_hi_2")
+  AT (0,0,r_hi) RELATIVE PREVIOUS GROUP bwd
+COMPONENT az_bwd_hi_3 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(3*36.0)) RELATIVE sample
+COMPONENT tilt_bwd_hi_3 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED ((180.0-theta_hi_deg), 0, 0) RELATIVE PREVIOUS
+COMPONENT det_bwd_hi_3 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_bwd_hi_3")
+  AT (0,0,r_hi) RELATIVE PREVIOUS GROUP bwd
+COMPONENT az_bwd_hi_4 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(4*36.0)) RELATIVE sample
+COMPONENT tilt_bwd_hi_4 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED ((180.0-theta_hi_deg), 0, 0) RELATIVE PREVIOUS
+COMPONENT det_bwd_hi_4 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_bwd_hi_4")
+  AT (0,0,r_hi) RELATIVE PREVIOUS GROUP bwd
+COMPONENT az_bwd_hi_5 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(5*36.0)) RELATIVE sample
+COMPONENT tilt_bwd_hi_5 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED ((180.0-theta_hi_deg), 0, 0) RELATIVE PREVIOUS
+COMPONENT det_bwd_hi_5 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_bwd_hi_5")
+  AT (0,0,r_hi) RELATIVE PREVIOUS GROUP bwd
+COMPONENT az_bwd_hi_6 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(6*36.0)) RELATIVE sample
+COMPONENT tilt_bwd_hi_6 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED ((180.0-theta_hi_deg), 0, 0) RELATIVE PREVIOUS
+COMPONENT det_bwd_hi_6 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_bwd_hi_6")
+  AT (0,0,r_hi) RELATIVE PREVIOUS GROUP bwd
+COMPONENT az_bwd_hi_7 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(7*36.0)) RELATIVE sample
+COMPONENT tilt_bwd_hi_7 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED ((180.0-theta_hi_deg), 0, 0) RELATIVE PREVIOUS
+COMPONENT det_bwd_hi_7 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_bwd_hi_7")
+  AT (0,0,r_hi) RELATIVE PREVIOUS GROUP bwd
+COMPONENT az_bwd_hi_8 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(8*36.0)) RELATIVE sample
+COMPONENT tilt_bwd_hi_8 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED ((180.0-theta_hi_deg), 0, 0) RELATIVE PREVIOUS
+COMPONENT det_bwd_hi_8 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_bwd_hi_8")
+  AT (0,0,r_hi) RELATIVE PREVIOUS GROUP bwd
+COMPONENT az_bwd_hi_9 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(9*36.0)) RELATIVE sample
+COMPONENT tilt_bwd_hi_9 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED ((180.0-theta_hi_deg), 0, 0) RELATIVE PREVIOUS
+COMPONENT det_bwd_hi_9 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_bwd_hi_9")
+  AT (0,0,r_hi) RELATIVE PREVIOUS GROUP bwd
+
+/* bwd_lo: upstream, take-off 51.6 deg from -z axis, r = 180 mm;
+   azimuthal offset 18*stagger deg (set stagger=0 to align with bwd_hi) */
+COMPONENT az_bwd_lo_0 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(0*36.0+18.0*stagger)) RELATIVE sample
+COMPONENT tilt_bwd_lo_0 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED ((180.0-theta_lo_deg), 0, 0) RELATIVE PREVIOUS
+COMPONENT det_bwd_lo_0 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_bwd_lo_0")
+  AT (0,0,r_lo) RELATIVE PREVIOUS GROUP bwd
+COMPONENT az_bwd_lo_1 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(1*36.0+18.0*stagger)) RELATIVE sample
+COMPONENT tilt_bwd_lo_1 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED ((180.0-theta_lo_deg), 0, 0) RELATIVE PREVIOUS
+COMPONENT det_bwd_lo_1 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_bwd_lo_1")
+  AT (0,0,r_lo) RELATIVE PREVIOUS GROUP bwd
+COMPONENT az_bwd_lo_2 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(2*36.0+18.0*stagger)) RELATIVE sample
+COMPONENT tilt_bwd_lo_2 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED ((180.0-theta_lo_deg), 0, 0) RELATIVE PREVIOUS
+COMPONENT det_bwd_lo_2 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_bwd_lo_2")
+  AT (0,0,r_lo) RELATIVE PREVIOUS GROUP bwd
+COMPONENT az_bwd_lo_3 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(3*36.0+18.0*stagger)) RELATIVE sample
+COMPONENT tilt_bwd_lo_3 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED ((180.0-theta_lo_deg), 0, 0) RELATIVE PREVIOUS
+COMPONENT det_bwd_lo_3 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_bwd_lo_3")
+  AT (0,0,r_lo) RELATIVE PREVIOUS GROUP bwd
+COMPONENT az_bwd_lo_4 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(4*36.0+18.0*stagger)) RELATIVE sample
+COMPONENT tilt_bwd_lo_4 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED ((180.0-theta_lo_deg), 0, 0) RELATIVE PREVIOUS
+COMPONENT det_bwd_lo_4 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_bwd_lo_4")
+  AT (0,0,r_lo) RELATIVE PREVIOUS GROUP bwd
+COMPONENT az_bwd_lo_5 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(5*36.0+18.0*stagger)) RELATIVE sample
+COMPONENT tilt_bwd_lo_5 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED ((180.0-theta_lo_deg), 0, 0) RELATIVE PREVIOUS
+COMPONENT det_bwd_lo_5 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_bwd_lo_5")
+  AT (0,0,r_lo) RELATIVE PREVIOUS GROUP bwd
+COMPONENT az_bwd_lo_6 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(6*36.0+18.0*stagger)) RELATIVE sample
+COMPONENT tilt_bwd_lo_6 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED ((180.0-theta_lo_deg), 0, 0) RELATIVE PREVIOUS
+COMPONENT det_bwd_lo_6 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_bwd_lo_6")
+  AT (0,0,r_lo) RELATIVE PREVIOUS GROUP bwd
+COMPONENT az_bwd_lo_7 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(7*36.0+18.0*stagger)) RELATIVE sample
+COMPONENT tilt_bwd_lo_7 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED ((180.0-theta_lo_deg), 0, 0) RELATIVE PREVIOUS
+COMPONENT det_bwd_lo_7 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_bwd_lo_7")
+  AT (0,0,r_lo) RELATIVE PREVIOUS GROUP bwd
+COMPONENT az_bwd_lo_8 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(8*36.0+18.0*stagger)) RELATIVE sample
+COMPONENT tilt_bwd_lo_8 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED ((180.0-theta_lo_deg), 0, 0) RELATIVE PREVIOUS
+COMPONENT det_bwd_lo_8 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_bwd_lo_8")
+  AT (0,0,r_lo) RELATIVE PREVIOUS GROUP bwd
+COMPONENT az_bwd_lo_9 = Arm() AT (0,0,0) RELATIVE sample ROTATED (0,0,(9*36.0+18.0*stagger)) RELATIVE sample
+COMPONENT tilt_bwd_lo_9 = Arm() AT (0,0,0) RELATIVE PREVIOUS ROTATED ((180.0-theta_lo_deg), 0, 0) RELATIVE PREVIOUS
+COMPONENT det_bwd_lo_9 = PSD_monitor(nx=8, ny=2, xwidth=w, yheight=det_height, restore_neutron=1, filename="det_bwd_lo_9")
+  AT (0,0,r_lo) RELATIVE PREVIOUS GROUP bwd
+
+END
